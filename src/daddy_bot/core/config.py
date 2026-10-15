@@ -8,8 +8,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     telegram_bot_token: str = Field(alias="TELEGRAM_BOT_TOKEN")
-    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
-    openai_start_model: str = Field(default="gpt-4.1-mini", alias="OPENAI_START_MODEL")
+    anthropic_api_key: str | None = Field(default=None, alias="ANTHROPIC_API_KEY")
+    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")  # Whisper transcription only
 
     rapidapi_key: str | None = Field(default=None, alias="RAPIDAPI_KEY")
     google_maps_api_key: str | None = Field(default=None, alias="GOOGLE_MAPS_API_KEY")
@@ -75,6 +75,10 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return tuple(out)
+
+    def is_owner(self, user_id: int) -> bool:
+        """Strict: with OWNER_IDS empty nobody is an owner."""
+        return user_id in self.owner_id_set()
 
     def owner_id_set(self) -> set[int]:
         if not self.owner_ids:

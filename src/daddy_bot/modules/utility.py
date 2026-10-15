@@ -1,52 +1,30 @@
 import asyncio
 import base64
 import html
+import ipaddress
 import json
 import logging
-import re
+import socket
+from urllib.parse import urlsplit
 
 import httpx
 import trafilatura
-from aiogram import Bot, F, Router
+from aiogram import Bot, Router
 from aiogram.enums import MessageEntityType
 from aiogram.filters import Command
-from aiogram.filters.callback_data import CallbackData
-from aiogram.types import (
-    CallbackQuery,
-    ForceReply,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    LinkPreviewOptions,
-    Message,
-    ReplyParameters,
-)
-from openai import AsyncOpenAI
+from aiogram.types import LinkPreviewOptions, Message, ReplyParameters
 
 from daddy_bot.core.config import get_settings
-from daddy_bot.utils.patterns import I2T_RE, RESUME_RE, S2T_RE, T2I_RE, T2S_RE, UNLOCK_RE
+from daddy_bot.services.claude import SMART, complete
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="utility")
 
-
-def _full_text(message: Message) -> str:
-    return f"{message.text or ''}{message.caption or ''}".strip()
-
-
-async def _send_stub(message: Message, module_name: str) -> None:
-    await message.answer(
-        f"Le module <code>{html.escape(module_name)}</code> est en cours de migration depuis n8n.",
-        parse_mode="HTML",
-        disable_notification=True,
-    )
-
-
 _UNLOCK_SUFFIX = "\n\n<i>Unlock par @daddy_v2_bot</i>"
 
 
 @router.message(Command("unlock"))
-@router.message(F.text.func(lambda value: bool(value and UNLOCK_RE.search(value))))
 async def on_unlock(message: Message) -> None:
     replied = message.reply_to_message
     if not replied:
@@ -113,7 +91,8 @@ _MIME_TO_EXT: dict[str, str] = {
 }
 
 
-_I2T_MAX_BYTES = 20 * 1024 * 1024  # Telegram Bot API hard limit
+# Claude API caps one base64 image at 10 MB, i.e. 7.5 MB of raw bytes.
+_I2T_MAX_BYTES = 7 * 1024 * 1024
 _I2T_PROMPT = (
     "Décrit le plus précisément possible l'image. "
     "Si il y a du texte autre que du français traduit le en français. "
@@ -121,12 +100,6 @@ _I2T_PROMPT = (
     "Après ce message aucune interaction ne sera possible avec toi, "
     "ta réponse ne doit donc pas être ouverte."
 )
-_IMAGE_MIMES: dict[str, str] = {
-    "jpeg": "image/jpeg",
-    "png": "image/png",
-    "gif": "image/gif",
-    "webp": "image/webp",
-}
 
 
 def _detect_image_mime(raw: bytes) -> str | None:
@@ -159,12 +132,13 @@ def _detect_ext(raw: bytes, fallback: str) -> str:
     return fallback
 
 
-_RESUME_MODEL = "gpt-4o"
 _RESUME_AUDIO_SYSTEM = (
     "Tu dois résumer en français le message que tu reçois, ce message est une transcription audio."
 )
 _RESUME_URL_SYSTEM = "Tu dois résumer de façon très brève en français le contenu que tu reçois."
 _WHISPER_COST_PER_SEC = 0.0001  # $0.006/min = $0.0001/sec
+_PAGE_MAX_BYTES = 2 * 1024 * 1024
+_MAX_REDIRECTS = 5
 
 
 def _extract_url(msg: Message) -> str | None:
@@ -179,15 +153,52 @@ def _extract_url(msg: Message) -> str | None:
     return None
 
 
+async def _assert_public_url(url: str) -> None:
+    """Refuse anything that is not http(s) towards a globally routable address.
+
+    ponytail: resolved once per hop, so a DNS rebind between this check and the connect is not
+    covered; pin the resolved IP in the transport if the bot ever fetches on behalf of untrusted
+    non-members.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("URL non supportée.")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    if not infos or not all(ipaddress.ip_address(info[4][0]).is_global for info in infos):
+        raise ValueError("Adresse non publique refusée.")
+
+
+async def _fetch_page(url: str) -> str:
+    """GET a public page, following redirects by hand so every hop is checked, capped at 2 MB."""
+    async with httpx.AsyncClient(
+        timeout=30,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+    ) as client:
+        for _ in range(_MAX_REDIRECTS):
+            await _assert_public_url(url)
+            async with client.stream("GET", url) as resp:
+                if resp.is_redirect:
+                    url = str(resp.url.join(resp.headers.get("location", "")))
+                    continue
+                resp.raise_for_status()
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) >= _PAGE_MAX_BYTES:
+                        break  # trafilatura copes with truncated HTML; the summary only uses the head
+                return bytes(body[:_PAGE_MAX_BYTES]).decode(resp.encoding or "utf-8", errors="replace")
+    raise ValueError("Trop de redirections.")
+
+
 async def _transcribe_audio(file_id: str, mime_type: str, bot: Bot, api_key: str) -> str:
     """Download audio from Telegram and transcribe with Whisper. Returns transcript text."""
     tg_file = await bot.get_file(file_id)
     assert tg_file.file_path is not None
     buf = await bot.download_file(tg_file.file_path)
     assert buf is not None
-    if hasattr(buf, "seek"):
-        buf.seek(0)
-    raw = buf.read() if hasattr(buf, "read") else bytes(buf)
+    buf.seek(0)
+    raw = buf.read()
     if not raw:
         raise ValueError("Downloaded audio file is empty")
 
@@ -211,6 +222,7 @@ async def _transcribe_audio(file_id: str, mime_type: str, bot: Bot, api_key: str
 
 def _split_transcription(text: str) -> list[str]:
     """Split transcription text into Telegram-safe HTML chunks."""
+    text = html.escape(text)
     first = f"{_S2T_HEADER}<i>{text}</i>"
     if len(first) <= _TG_MAX_LEN:
         return [first]
@@ -233,8 +245,20 @@ def _split_transcription(text: str) -> list[str]:
     return parts
 
 
+def _audio_of(message: Message | None) -> tuple[str, str, int] | None:
+    """(file_id, mime_type, duration) of the voice/audio/audio-document carried by `message`."""
+    if message is None:
+        return None
+    if message.voice:
+        return message.voice.file_id, message.voice.mime_type or "audio/ogg", message.voice.duration or 0
+    if message.audio:
+        return message.audio.file_id, message.audio.mime_type or "audio/mpeg", message.audio.duration or 0
+    if message.document and (message.document.mime_type or "").startswith("audio/"):
+        return message.document.file_id, message.document.mime_type or "audio/mpeg", 0
+    return None
+
+
 @router.message(Command("s2t"))
-@router.message(F.text.func(lambda value: bool(value and S2T_RE.search(value))))
 async def on_s2t(message: Message) -> None:
     settings = get_settings()
     if not settings.openai_api_key:
@@ -242,29 +266,14 @@ async def on_s2t(message: Message) -> None:
         return
 
     replied = message.reply_to_message
-    if not replied:
+    audio = _audio_of(replied)
+    if not replied or not audio:
         await message.reply(
             "Merci de faire la commande en utilisant la fonction répondre sur l'audio à transcrire.",
             parse_mode="HTML",
         )
         return
-
-    # Resolve file_id and mime_type from audio / voice / document
-    if replied.voice:
-        file_id = replied.voice.file_id
-        mime_type = replied.voice.mime_type or "audio/ogg"
-    elif replied.audio:
-        file_id = replied.audio.file_id
-        mime_type = replied.audio.mime_type or "audio/mpeg"
-    elif replied.document and (replied.document.mime_type or "").startswith("audio/"):
-        file_id = replied.document.file_id
-        mime_type = replied.document.mime_type or "audio/mpeg"
-    else:
-        await message.reply(
-            "Merci de faire la commande en utilisant la fonction répondre sur l'audio à transcrire.",
-            parse_mode="HTML",
-        )
-        return
+    file_id, mime_type, _ = audio
 
     status_msg = await replied.reply(
         "<i>Transcription en cours...</i>",
@@ -288,28 +297,21 @@ async def on_s2t(message: Message) -> None:
 
 
 @router.message(Command("i2t"))
-@router.message(
-    F.func(lambda message: isinstance(message, Message) and bool(I2T_RE.search(_full_text(message))))
-)
 async def on_i2t(message: Message) -> None:
     settings = get_settings()
-    if not settings.openai_api_key:
-        await message.reply("OPENAI_API_KEY non configurée.", parse_mode="HTML")
+    if not settings.anthropic_api_key:
+        await message.reply("ANTHROPIC_API_KEY non configurée.", parse_mode="HTML")
         return
 
-    # Resolve file_id: direct image on message, or replied-to message
-    replied = message.reply_to_message
+    # Resolve file_id: image on the replied-to message first, then on the command message itself
     file_id: str | None = None
-    if replied:
-        if replied.photo:
-            file_id = max(replied.photo, key=lambda p: p.width * p.height).file_id
-        elif replied.document and (replied.document.mime_type or "").startswith("image/"):
-            file_id = replied.document.file_id
-    if not file_id:
-        if message.photo:
-            file_id = max(message.photo, key=lambda p: p.width * p.height).file_id
-        elif message.document and (message.document.mime_type or "").startswith("image/"):
-            file_id = message.document.file_id
+    for source in (message.reply_to_message, message):
+        if source is None or file_id:
+            continue
+        if source.photo:
+            file_id = max(source.photo, key=lambda p: p.width * p.height).file_id
+        elif source.document and (source.document.mime_type or "").startswith("image/"):
+            file_id = source.document.file_id
     if not file_id:
         await message.reply(
             "Merci de faire la commande en utilisant la fonction répondre sur l'image à décrire.",
@@ -333,39 +335,30 @@ async def on_i2t(message: Message) -> None:
         assert tg_file.file_path is not None
         buf = await bot.download_file(tg_file.file_path)
         assert buf is not None
-        if hasattr(buf, "seek"):
-            buf.seek(0)
-        raw = buf.read() if hasattr(buf, "read") else bytes(buf)
+        buf.seek(0)
+        raw = buf.read()
 
         mime = _detect_image_mime(raw)
         if not mime:
             await status_msg.edit_text("Désolé, format non pris en charge.", parse_mode="HTML")
             return
 
-        image_b64 = base64.b64encode(raw).decode()
-        client = AsyncOpenAI(api_key=settings.openai_api_key)
-        response = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
+        reply = await complete(
+            SMART,
+            [
                 {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
-                        {"type": "text", "text": _I2T_PROMPT},
-                    ],
-                }
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime,
+                        "data": base64.standard_b64encode(raw).decode(),
+                    },
+                },
+                {"type": "text", "text": _I2T_PROMPT},
             ],
         )
-
-        description = html.escape(response.choices[0].message.content or "")
-        usage = response.usage
-        if usage:
-            cost = (usage.prompt_tokens * 0.00015 + usage.completion_tokens * 0.00060) / 1000
-            footer = f"\n\n🫰 - ${cost:.4f} | 🤖 - {response.model} | 💬 - {usage.total_tokens} tokens"
-        else:
-            footer = f"\n\n🤖 - {response.model}"
-
-        await status_msg.edit_text(description + footer, parse_mode="HTML")
+        footer = f"\n\n🫰 - ${reply.cost:.4f} | 🤖 - {reply.model} | 💬 - {reply.tokens} tokens"
+        await status_msg.edit_text(html.escape(reply.text) + footer, parse_mode="HTML")
 
     except Exception as exc:
         logger.exception("i2t analysis failed: %s", exc)
@@ -373,61 +366,37 @@ async def on_i2t(message: Message) -> None:
 
 
 @router.message(Command("resume"))
-@router.message(
-    F.func(lambda message: isinstance(message, Message) and bool(RESUME_RE.search(_full_text(message))))
-)
 async def on_resume(message: Message) -> None:
     settings = get_settings()
-    if not settings.openai_api_key:
-        await message.reply("OPENAI_API_KEY non configurée.", parse_mode="HTML")
+    if not settings.anthropic_api_key:
+        await message.reply("ANTHROPIC_API_KEY non configurée.", parse_mode="HTML")
         return
 
     bot = message.bot
     assert bot is not None
     replied = message.reply_to_message
-    client = AsyncOpenAI(api_key=settings.openai_api_key)
 
     # ── Mode audio ────────────────────────────────────────────────────────────
-    audio_file_id: str | None = None
-    audio_mime = "audio/ogg"
-    audio_duration = 0
-    audio_username: str | None = None
-
-    if replied:
-        if replied.voice:
-            audio_file_id = replied.voice.file_id
-            audio_mime = replied.voice.mime_type or "audio/ogg"
-            audio_duration = replied.voice.duration or 0
-        elif replied.audio:
-            audio_file_id = replied.audio.file_id
-            audio_mime = replied.audio.mime_type or "audio/mpeg"
-            audio_duration = replied.audio.duration or 0
-        elif replied.document and (replied.document.mime_type or "").startswith("audio/"):
-            audio_file_id = replied.document.file_id
-            audio_mime = replied.document.mime_type or "audio/mpeg"
-        if audio_file_id and replied.from_user:
-            audio_username = replied.from_user.username
-
-    if audio_file_id:
+    audio = _audio_of(replied)
+    if replied and audio:
+        if not settings.openai_api_key:
+            await message.reply("OPENAI_API_KEY non configurée (transcription).", parse_mode="HTML")
+            return
+        file_id, mime_type, duration = audio
+        username = replied.from_user.username if replied.from_user else None
         status_msg = await replied.reply(
             "<i>Résumé en cours...</i>", parse_mode="HTML", disable_notification=True
         )
         try:
-            transcription = await _transcribe_audio(audio_file_id, audio_mime, bot, settings.openai_api_key)
-            gpt_resp = await client.chat.completions.create(
-                model=_RESUME_MODEL,
-                messages=[
-                    {"role": "system", "content": _RESUME_AUDIO_SYSTEM},
-                    {"role": "system", "content": f"Message provenant de : {audio_username or 'inconnu'}"},
-                    {"role": "user", "content": transcription},
-                ],
+            transcription = await _transcribe_audio(file_id, mime_type, bot, settings.openai_api_key)
+            reply = await complete(
+                SMART,
+                transcription,
+                system=f"{_RESUME_AUDIO_SYSTEM}\nMessage provenant de : {username or 'inconnu'}",
             )
-            summary = html.escape(gpt_resp.choices[0].message.content or "")
-            whisper_cost = audio_duration * _WHISPER_COST_PER_SEC
-            usage = gpt_resp.usage
-            tokens = usage.total_tokens if usage else "?"
-            footer = f"\n\n🎙️ - ${whisper_cost:.3f} | 🤖 - {gpt_resp.model} | 💬 - {tokens} tokens"
-            await status_msg.edit_text(summary + footer, parse_mode="HTML")
+            whisper_cost = duration * _WHISPER_COST_PER_SEC
+            footer = f"\n\n🎙️ - ${whisper_cost:.3f} | 🤖 - {reply.model} | 💬 - {reply.tokens} tokens"
+            await status_msg.edit_text(html.escape(reply.text) + footer, parse_mode="HTML")
         except Exception as exc:
             logger.exception("resume audio failed: %s", exc)
             await status_msg.edit_text("Erreur lors du résumé...", parse_mode="HTML")
@@ -449,14 +418,7 @@ async def on_resume(message: Message) -> None:
         "<i>Résumé en cours du lien...</i>", parse_mode="HTML", disable_notification=True
     )
     try:
-        async with httpx.AsyncClient(
-            timeout=30,
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-        ) as http_client:
-            resp = await http_client.get(url)
-            resp.raise_for_status()
-            page_html = resp.text
+        page_html = await _fetch_page(url)
 
         result_json_str = await asyncio.to_thread(
             trafilatura.extract,
@@ -472,180 +434,21 @@ async def on_resume(message: Message) -> None:
         site_name = meta.get("sitename") or ""
         image_url = meta.get("image") or ""
 
-        messages_gpt = [{"role": "system", "content": _RESUME_URL_SYSTEM}]
-        if title:
-            messages_gpt.append({"role": "user", "content": f"Titre : {title}"})
-        messages_gpt.append({"role": "user", "content": plain_text[:8000]})
-
-        gpt_resp = await client.chat.completions.create(model=_RESUME_MODEL, messages=messages_gpt)
-        summary = html.escape(gpt_resp.choices[0].message.content or "")
-        usage = gpt_resp.usage
-        tokens = usage.total_tokens if usage else "?"
+        content = f"Titre : {title}\n\n{plain_text[:8000]}" if title else plain_text[:8000]
+        reply = await complete(SMART, content, system=_RESUME_URL_SYSTEM)
 
         footer_parts = []
         if image_url:
             footer_parts.append(f'📸 - <a href="{html.escape(image_url)}">Photo</a>')
-        footer_parts += [f"🤖 - {gpt_resp.model}", f"💬 - {tokens} tokens"]
+        footer_parts += [f"🤖 - {reply.model}", f"💬 - {reply.tokens} tokens"]
         if site_name:
             footer_parts.append(f'🌐 - <a href="{html.escape(url)}">{html.escape(site_name)}</a>')
 
         await status_msg.edit_text(
-            summary + "\n\n" + " | ".join(footer_parts),
+            html.escape(reply.text) + "\n\n" + " | ".join(footer_parts),
             parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
     except Exception as exc:
         logger.exception("resume URL failed: %s", exc)
         await status_msg.edit_text("Erreur lors du résumé du lien...", parse_mode="HTML")
-
-
-class _T2iQuality(CallbackData, prefix="t2i_q"):
-    quality: str  # "standard" | "hd"
-
-
-class _T2iSize(CallbackData, prefix="t2i_s"):
-    quality: str
-    size: str  # "1024x1024" | "1024x1792" | "1792x1024"
-
-
-_T2I_PROMPT_MARKER = "Description de l'image à générer ?"
-_T2I_SIZES: list[tuple[str, str]] = [
-    ("1024×1024", "1024x1024"),
-    ("1024×1792", "1024x1792"),
-    ("1792×1024", "1792x1024"),
-]
-
-
-def _t2i_is_owner(user_id: int) -> bool:
-    owners = get_settings().owner_id_set()
-    return not owners or user_id in owners
-
-
-# ── Step 1: /t2i command ─────────────────────────────────────────────────────
-@router.message(Command("t2i"))
-@router.message(
-    F.func(lambda message: isinstance(message, Message) and bool(T2I_RE.search(_full_text(message))))
-)
-async def on_t2i_message(message: Message) -> None:
-    if not message.from_user or not _t2i_is_owner(message.from_user.id):
-        await message.reply("⛔ Accès non autorisé.", parse_mode="HTML")
-        return
-    if not get_settings().openai_api_key:
-        await message.reply("OPENAI_API_KEY non configurée.", parse_mode="HTML")
-        return
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="Standard", callback_data=_T2iQuality(quality="standard").pack()),
-                InlineKeyboardButton(text="HD", callback_data=_T2iQuality(quality="hd").pack()),
-            ]
-        ]
-    )
-    await message.reply("Génération Standard ou HD ?", reply_markup=keyboard)
-
-
-# ── Step 2: quality selected → edit to resolution keyboard ───────────────────
-@router.callback_query(_T2iQuality.filter())
-async def on_t2i_quality(callback: CallbackQuery, callback_data: _T2iQuality) -> None:
-    if not _t2i_is_owner(callback.from_user.id):
-        await callback.answer("⛔ Accès non autorisé.", show_alert=True)
-        return
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=label,
-                    callback_data=_T2iSize(quality=callback_data.quality, size=api_size).pack(),
-                )
-                for label, api_size in _T2I_SIZES
-            ]
-        ]
-    )
-    if callback.message:
-        await callback.message.edit_text("Résolution de l'image ?", reply_markup=keyboard)
-    await callback.answer()
-
-
-# ── Step 3: resolution selected → delete keyboard, send ForceReply ───────────
-@router.callback_query(_T2iSize.filter())
-async def on_t2i_size(callback: CallbackQuery, callback_data: _T2iSize) -> None:
-    if not _t2i_is_owner(callback.from_user.id):
-        await callback.answer("⛔ Accès non autorisé.", show_alert=True)
-        return
-    quality_label = "HD" if callback_data.quality == "hd" else "Standard"
-    size_label = next((lbl for lbl, api in _T2I_SIZES if api == callback_data.size), callback_data.size)
-    if callback.message:
-        await callback.message.answer(
-            f"{_T2I_PROMPT_MARKER}\n\nSéléction : {quality_label} {size_label}",
-            reply_markup=ForceReply(selective=True),
-        )
-        await callback.message.delete()
-    await callback.answer()
-
-
-# ── Step 4: user replies to the ForceReply with their prompt ─────────────────
-@router.message(
-    F.func(
-        lambda m: (
-            isinstance(m, Message)
-            and bool(m.reply_to_message)
-            and _T2I_PROMPT_MARKER in (m.reply_to_message.text or "")
-        )
-    )
-)
-async def on_t2i_reply_chain(message: Message) -> None:
-    if not message.from_user or not _t2i_is_owner(message.from_user.id):
-        await message.reply("⛔ Accès non autorisé.", parse_mode="HTML")
-        return
-
-    reply_text = message.reply_to_message.text or ""  # type: ignore[union-attr]
-    quality = "hd" if "HD" in reply_text else "standard"
-    size_match = re.search(r"(\d+[×x]\d+)", reply_text)
-    size = size_match.group(1).replace("×", "x") if size_match else "1024x1024"
-    prompt = (message.text or "").strip()
-    if not prompt:
-        await message.reply("Veuillez entrer une description.", parse_mode="HTML")
-        return
-
-    status_msg = await message.reply(
-        "<i>Génération en cours...</i>", parse_mode="HTML", disable_notification=True
-    )
-    try:
-        client = AsyncOpenAI(api_key=get_settings().openai_api_key)
-        response = await client.images.generate(
-            model="dall-e-3",
-            prompt=prompt,
-            size=size,  # type: ignore[arg-type]
-            quality=quality,  # type: ignore[arg-type]
-            n=1,
-        )
-        image_url = response.data[0].url
-        revised = response.data[0].revised_prompt or prompt
-        await status_msg.delete()
-        await message.answer_photo(
-            photo=image_url,
-            caption=f"<i>{html.escape(revised)}</i>",
-            parse_mode="HTML",
-        )
-    except Exception as exc:
-        logger.exception("t2i generation failed: %s", exc)
-        await status_msg.edit_text("Erreur lors de la génération de l'image.", parse_mode="HTML")
-
-
-@router.message(Command("t2s"))
-@router.message(
-    F.func(lambda message: isinstance(message, Message) and bool(T2S_RE.search(_full_text(message))))
-)
-async def on_t2s_message(message: Message) -> None:
-    await _send_stub(message, "t2s")
-
-
-@router.callback_query(F.data.contains("t2s"))
-async def on_t2s_callback(callback: CallbackQuery) -> None:
-    if callback.message:
-        await callback.message.answer(
-            "Le module <code>t2s</code> est en cours de migration depuis n8n.",
-            parse_mode="HTML",
-            disable_notification=True,
-        )
-    await callback.answer()

@@ -3,23 +3,23 @@ import html
 import json
 import logging
 import random
-from datetime import UTC
-from pathlib import Path
+from datetime import UTC, datetime
 
 import httpx
 from aiogram import Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
-from openai import AsyncOpenAI
 
 from daddy_bot.core.config import get_settings
+from daddy_bot.core.paths import ASSETS_DIR
+from daddy_bot.services.claude import FAST, complete
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="fun")
 
-_NINEBALL_PATH = Path(__file__).parents[3] / "assets" / "nineball" / "Daddy_Nineball.json"
+_NINEBALL_PATH = ASSETS_DIR / "nineball" / "Daddy_Nineball.json"
 _NINEBALL_ENTRIES: list[str] = []
 try:
     _raw = json.loads(_NINEBALL_PATH.read_text(encoding="utf-8"))
@@ -37,9 +37,19 @@ _THINK_TRANSLATE_SYSTEM = (
 _COCKTAILDB_URL = "https://www.thecocktaildb.com/api/json/v1/1/random.php"
 _TRANSLATE_SYSTEM = (
     "Tu es un traducteur français. "
-    'Réponds UNIQUEMENT en JSON valide avec les clés "verre", "ingredients", "instructions". '
+    'Réponds avec les clés "verre", "ingredients", "instructions". '
     "Traduis chaque champ en français et convertis toutes les mesures en système métrique."
 )
+_TRANSLATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verre": {"type": "string"},
+        "ingredients": {"type": "string"},
+        "instructions": {"type": "string"},
+    },
+    "required": ["verre", "ingredients", "instructions"],
+    "additionalProperties": False,
+}
 
 
 def _parse_ingredients(drink: dict) -> str:
@@ -86,24 +96,17 @@ async def on_think(message: Message) -> None:
         title_en = post["title"]
         post_url = f"https://reddit.com{post['permalink']}"
         upvotes = post.get("ups", 0)
-        from datetime import datetime
-
         created = datetime.fromtimestamp(post.get("created_utc", 0), tz=UTC)
         date_str = created.strftime("%d.%m.%y")
 
-        settings = get_settings()
-        if settings.openai_api_key:
-            client_ai = AsyncOpenAI(api_key=settings.openai_api_key)
-            gpt_resp = await client_ai.chat.completions.create(
-                model="gpt-4.1-nano",
-                messages=[
-                    {"role": "system", "content": _THINK_TRANSLATE_SYSTEM},
-                    {"role": "user", "content": title_en},
-                ],
-            )
-            title_fr = (gpt_resp.choices[0].message.content or title_en).strip()
-        else:
-            title_fr = title_en
+        title_fr = title_en
+        if get_settings().anthropic_api_key:
+            try:
+                title_fr = (
+                    await complete(FAST, title_en, system=_THINK_TRANSLATE_SYSTEM, max_tokens=1024)
+                ).text
+            except Exception as exc:
+                logger.warning("think translation failed, sending English only: %s", exc)
 
         text = (
             f"🇨🇭 - {html.escape(title_fr)}\n\n"
@@ -139,35 +142,25 @@ async def on_cocktail(message: Message) -> None:
         instructions_en = drink.get("strInstructions", "")
         ingredients_en = _parse_ingredients(drink)
 
-        settings = get_settings()
-        if settings.openai_api_key:
-            import json as _json
-
-            client_ai = AsyncOpenAI(api_key=settings.openai_api_key)
-            gpt_resp = await client_ai.chat.completions.create(
-                model="gpt-4.1-nano",
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": _TRANSLATE_SYSTEM},
-                    {
-                        "role": "user",
-                        "content": _json.dumps(
-                            {
-                                "verre": glass_en,
-                                "ingredients": ingredients_en,
-                                "instructions": instructions_en,
-                            },
-                            ensure_ascii=False,
-                        ),
-                    },
-                ],
-            )
-            data = _json.loads(gpt_resp.choices[0].message.content or "{}")
-            glass = data.get("verre") or glass_en
-            ingredients = data.get("ingredients") or ingredients_en
-            instructions = data.get("instructions") or instructions_en
-        else:
-            glass, ingredients, instructions = glass_en, ingredients_en, instructions_en
+        glass, ingredients, instructions = glass_en, ingredients_en, instructions_en
+        if get_settings().anthropic_api_key:
+            try:
+                reply = await complete(
+                    FAST,
+                    json.dumps(
+                        {"verre": glass_en, "ingredients": ingredients_en, "instructions": instructions_en},
+                        ensure_ascii=False,
+                    ),
+                    system=_TRANSLATE_SYSTEM,
+                    max_tokens=2048,
+                    schema=_TRANSLATE_SCHEMA,
+                )
+                data = json.loads(reply.text)
+                glass = data.get("verre") or glass_en
+                ingredients = data.get("ingredients") or ingredients_en
+                instructions = data.get("instructions") or instructions_en
+            except Exception as exc:
+                logger.warning("cocktail translation failed, sending English: %s", exc)
 
         name_esc = html.escape(name)
         source_url = f"https://www.thecocktaildb.com/drink/{drink_id}"
@@ -190,13 +183,16 @@ async def on_cocktail(message: Message) -> None:
         )
 
         await status_msg.delete()
-        await message.answer_photo(
-            photo=f"{thumb_url}/preview" if thumb_url else thumb_url,
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=keyboard,
-            disable_notification=True,
-        )
+        if thumb_url:
+            await message.answer_photo(
+                photo=f"{thumb_url}/preview",
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+                disable_notification=True,
+            )
+        else:
+            await message.answer(caption, parse_mode="HTML", disable_notification=True)
     except Exception as exc:
         logger.exception("cocktail failed: %s", exc)
         await status_msg.edit_text("Erreur lors de la récupération du cocktail.", parse_mode="HTML")

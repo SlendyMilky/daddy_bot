@@ -6,10 +6,11 @@ Daddy is a modular Telegram bot migrated from n8n to Python.
 
 1. Create and activate a virtual environment.
 2. Install project dependencies:
-   - `pip install -e .`
+   - `uv sync` (or `pip install -e .`)
 3. Copy `.env.example` to `.env` and set at least:
    - `TELEGRAM_BOT_TOKEN`
-   - `OPENAI_API_KEY` (optional for `/start`)
+   - `ANTHROPIC_API_KEY` (`/start`, `/i2t`, `/resume`, `/think`, `/cocktail`)
+   - `OPENAI_API_KEY` (Whisper transcription only: `/s2t`, `/resume` on audio)
    - `GOOGLE_MAPS_API_KEY` (required for `/bibine <lieu>` place search)
 4. Run:
    - `python -m daddy_bot.main`
@@ -20,9 +21,9 @@ Daddy is a modular Telegram bot migrated from n8n to Python.
 - `src/daddy_bot/core/`: config, logging, rate limiting, router registry, error handlers, SQLite connection.
 - `src/daddy_bot/db/`: SQLite migrations and repository layer.
 - `src/daddy_bot/modules/`: independent command/trigger modules.
-- `src/daddy_bot/services/`: external providers (OpenAI, Telegram OIDC).
+- `src/daddy_bot/services/`: external providers (Anthropic, Telegram OIDC).
 - `src/daddy_bot/utils/`: shared regex patterns and helpers.
-- `src/daddy_bot/web/`: admin panel (FastAPI + Jinja2 + HTMX + Tailwind).
+- `src/daddy_bot/web/`: admin panel (FastAPI + Jinja2 + Tailwind).
 
 ## Admin panel
 
@@ -65,12 +66,15 @@ Login via Telegram OpenID Connect ("Sign in with Telegram", Authorization Code +
 | `TELEGRAM_OIDC_CLIENT_SECRET` | *(required for login)* | Telegram OIDC client secret |
 | `TELEGRAM_OIDC_DISCOVERY_URL` | `https://id.telegram.org/.well-known/openid-configuration` | OIDC discovery document URL |
 
-## Migrated in V1
+## Commands
 
-- Commands: `/start`, `/help`, `/cocktail`, `/think`, `/nineball`, `/bibine`, `/bibine_test`
+- `/start`, `/help`, `/cocktail`, `/think`, `/nineball`, `/bibine`, `/bibine_test`
+- `/unlock`, `/s2t` (Whisper), `/i2t` (Claude vision), `/resume` (audio or URL, Claude)
 - Auto triggers: `erika`, `shalom`, `quoi`, `peur`, `women`, location, time callback
-- Stubs: `/unlock`, `/s2t`, `/i2t`, `/resume`, `/t2i`, `/t2s`
-- Social route stubs: twitter/x, tiktok, instagram URL/callback detections
+- Link relays with a "delete original" button: twitter/x, tiktok, instagram (posts, reels, share links)
+
+Models: Claude Haiku 5.5 for short generations (`/start`, translations), Claude Sonnet 5.5 for vision
+and summaries. Claude has no audio input, hence the separate Whisper call.
 
 ## Manual validation checklist
 
@@ -78,7 +82,8 @@ Login via Telegram OpenID Connect ("Sign in with Telegram", Authorization Code +
 - `/help` returns support information.
 - Send `quoi` and get `Feur.`.
 - Send a location and get a migration acknowledgment.
-- Run `/unlock` and verify stub response.
+- Reply `/unlock` to a photo and verify it is re-sent.
+- Post an Instagram reel link and verify the rewritten link + delete button.
 - Run `/nineball` and verify random answer.
 - Run `/bibine` twice and verify subscribe/unsubscribe responses.
 - Run `/bibine L'imprevu` and verify place proposal + map location; add a second place to verify location poll creation.

@@ -7,7 +7,7 @@ from daddy_bot.modules.f_respects import router as f_respects_router
 from daddy_bot.modules.fun import router as fun_router
 from daddy_bot.modules.help import router as help_router
 from daddy_bot.modules.princesse_morning import router as princesse_morning_router
-from daddy_bot.modules.social_stub import router as social_stub_router
+from daddy_bot.modules.social import router as social_router
 from daddy_bot.modules.start import router as start_router
 from daddy_bot.modules.utility import router as utility_router
 
@@ -21,5 +21,5 @@ def register_routers(dp: Dispatcher) -> None:
     dp.include_router(bibine_router)
     dp.include_router(princesse_morning_router)
     dp.include_router(utility_router)
-    dp.include_router(social_stub_router)
+    dp.include_router(social_router)
     dp.include_router(auto_triggers_router)

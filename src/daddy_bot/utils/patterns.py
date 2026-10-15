@@ -27,28 +27,13 @@ DPRK_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-ANTI_DPRK_INSULT_RE = re.compile(
-    r"\b("
-    r"fuck|fucking|putain|ptn|merde|nazi|degueulasse|sale|"
-    r"stupid|idiot|dumb|shit|cringe|hate|deteste|detester|haine"
-    r")\b",
-    re.IGNORECASE,
-)
+ANTI_DPRK_INSULT_RE = ANTI_COMMUNISM_INSULT_RE  # same insult list
 
 # Social detection
 TWITTER_RE = re.compile(r"https://(?:twitter|x)\.com/\S+", re.IGNORECASE)
-TWITTER_CALLBACK_RE = re.compile(r"Twitter - [0-9]")
-
 TIKTOK_RE = re.compile(r"https://(?:\w+\.)?tiktok\.com/\S+", re.IGNORECASE)
-TIKTOK_CALLBACK_RE = re.compile(r"Tiktok - [0-9]")
-
-INSTAGRAM_RE = re.compile(r"(?:https?://)?(?:www\.)?instagram\.com/[\w.-]+/?", re.IGNORECASE)
-INSTAGRAM_CALLBACK_RE = re.compile(r"Instagram - [0-9]")
-
-# Mentioned commands with optional @bot
-UNLOCK_RE = re.compile(r"^(/unlock(@daddy_v2_bot)?)$", re.IGNORECASE)
-S2T_RE = re.compile(r"^(/s2t(@daddy_v2_bot)?)$", re.IGNORECASE)
-I2T_RE = re.compile(r"^(/i2t(@daddy_v2_bot)?)$", re.IGNORECASE)
-RESUME_RE = re.compile(r"(/resume(@daddy_v2_bot)?)", re.IGNORECASE)
-T2I_RE = re.compile(r"(/t2i(@daddy_v2_bot)?)", re.IGNORECASE)
-T2S_RE = re.compile(r"(/t2s(@daddy_v2_bot)?)", re.IGNORECASE)
+# Posts, reels, tv and share links only: embed fixers cannot preview profiles.
+INSTAGRAM_RE = re.compile(
+    r"https?://(?:www\.)?instagram\.com/(?:share/)?(?:[\w.-]+/)?(?:p|reels?|tv)/[\w-]+/?\S*",
+    re.IGNORECASE,
+)
