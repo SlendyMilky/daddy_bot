@@ -11,14 +11,15 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
-from authlib.jose import JsonWebKey, JWTClaims
-from authlib.jose import jwt as authlib_jwt
+from authlib.jose import JsonWebKey, JsonWebToken, JWTClaims
 
 logger = logging.getLogger(__name__)
 
 _METADATA_CACHE_TTL = 3600  # 1 hour
+_jwt = JsonWebToken(["RS256", "ES256"])  # asymmetric only: no HS* with a public JWKS
 
 
 @dataclass(slots=True)
@@ -75,9 +76,10 @@ class TelegramOIDCClient:
         if self._cache_path and self._cache_path.exists():
             try:
                 cached = json.loads(self._cache_path.read_text())
-                if now - cached.get("_fetched_at", 0) < _METADATA_CACHE_TTL:
+                # Wall clock on disk: time.monotonic() is meaningless across restarts.
+                if time.time() - cached.get("_fetched_wall", 0) < _METADATA_CACHE_TTL:
                     self._metadata = cached
-                    self._metadata_fetched_at = cached["_fetched_at"]
+                    self._metadata_fetched_at = now
                     return self._metadata
             except Exception:
                 pass
@@ -88,6 +90,7 @@ class TelegramOIDCClient:
             data: dict[str, Any] = resp.json()
 
         data["_fetched_at"] = now
+        data["_fetched_wall"] = time.time()
         if self._cache_path:
             try:
                 self._cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,8 +127,7 @@ class TelegramOIDCClient:
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        query = "&".join(f"{k}={v}" for k, v in params.items())
-        return f"{auth_endpoint}?{query}"
+        return f"{auth_endpoint}?{urlencode(params)}"
 
     async def exchange_code(self, code: str, code_verifier: str) -> TelegramIdentity:
         meta = await self._load_metadata()
@@ -153,7 +155,9 @@ class TelegramOIDCClient:
             raise ValueError("No id_token in token response")
 
         jwks = await self._load_jwks()
-        claims: JWTClaims = authlib_jwt.decode(id_token, jwks)
+        claims: JWTClaims = _jwt.decode(
+            id_token, jwks, claims_options={"iss": {"essential": True, "value": meta["issuer"]}}
+        )
         claims.validate(now=int(time.time()))
         logger.debug(
             "id_token claims (sub redacted): %s",

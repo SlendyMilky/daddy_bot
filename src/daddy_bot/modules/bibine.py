@@ -5,7 +5,7 @@ import html
 import logging
 import random
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -53,7 +53,7 @@ async def _save_state(state: dict[str, str]) -> None:
             await bibine_repo.set_state(k, v)
 
 
-def _target_friday_date(now: datetime) -> datetime.date:
+def _target_friday_date(now: datetime) -> date:
     days_until_friday = (4 - now.weekday()) % 7
     target = now + timedelta(days=days_until_friday)
     if now.weekday() >= 5:  # Saturday/Sunday -> next Friday
@@ -61,7 +61,7 @@ def _target_friday_date(now: datetime) -> datetime.date:
     return target.date()
 
 
-def _random_window_datetime(friday_date: datetime.date, tz: ZoneInfo) -> datetime:
+def _random_window_datetime(friday_date: date, tz: ZoneInfo) -> datetime:
     thursday_date = friday_date - timedelta(days=1)
 
     thu_start = datetime.combine(thursday_date, time(hour=15, minute=0), tzinfo=tz)
@@ -406,7 +406,7 @@ async def _handle_bibine_place_proposal(message: Message, place_query: str) -> N
                 text = _build_place_poll_text(week_iso=week_iso, proposals=proposals, votes=votes)
                 keyboard = _build_place_keyboard(proposals=proposals, votes=votes)
                 try:
-                    await message.bot.edit_message_text(
+                    await _bot(message).edit_message_text(
                         chat_id=message.chat.id,
                         message_id=int(week_state["poll_message_id"]),
                         text=text,
@@ -418,7 +418,7 @@ async def _handle_bibine_place_proposal(message: Message, place_query: str) -> N
                         logger.warning("Could not update bibine place poll after removal: %s", exc)
             elif len(proposals) == 1:
                 try:
-                    await message.bot.edit_message_text(
+                    await _bot(message).edit_message_text(
                         chat_id=message.chat.id,
                         message_id=int(week_state["poll_message_id"]),
                         text=(
@@ -437,7 +437,7 @@ async def _handle_bibine_place_proposal(message: Message, place_query: str) -> N
                         )
             else:
                 try:
-                    await message.bot.edit_message_text(
+                    await _bot(message).edit_message_text(
                         chat_id=message.chat.id,
                         message_id=int(week_state["poll_message_id"]),
                         text="🧹 Toutes les propositions de lieu ont été retirées.",
@@ -513,7 +513,7 @@ async def _handle_bibine_place_proposal(message: Message, place_query: str) -> N
     text = _build_place_poll_text(week_iso=week_iso, proposals=proposals, votes=votes)
     keyboard = _build_place_keyboard(proposals=proposals, votes=votes)
     try:
-        await message.bot.edit_message_text(
+        await _bot(message).edit_message_text(
             chat_id=message.chat.id,
             message_id=int(week_state["poll_message_id"]),
             text=text,
@@ -527,9 +527,9 @@ async def _handle_bibine_place_proposal(message: Message, place_query: str) -> N
     # No extra confirmation message: poll edit already reflects the new proposal.
 
 
-def _is_owner(user_id: int) -> bool:
-    owners = get_settings().owner_id_set()
-    return not owners or user_id in owners
+def _bot(message: Message) -> Bot:
+    assert message.bot is not None
+    return message.bot
 
 
 async def _send_bibine_ping(bot: Bot, channel_id: int, mentions_html: str) -> None:
@@ -554,9 +554,20 @@ async def _send_bibine_ping(bot: Bot, channel_id: int, mentions_html: str) -> No
     await _save_polls(polls)
 
 
+async def send_bibine_ping(bot: Bot) -> None:
+    """Post the weekly ping now (admin panel). Leaves the scheduler state untouched."""
+    channel_id = get_settings().bibine_channel_id
+    if channel_id is None:
+        raise RuntimeError("BIBINE_CHANNEL_ID is not configured.")
+    subscribers = await _load_subscribers()
+    if not subscribers:
+        raise RuntimeError("No bibine subscribers.")
+    await _send_bibine_ping(bot, channel_id, " ".join(sub.mention_html for sub in subscribers.values()))
+
+
 @router.callback_query(F.data.startswith("bibine:"))
 async def on_bibine_vote(callback: CallbackQuery) -> None:
-    if not callback.message or not callback.from_user:
+    if not isinstance(callback.message, Message) or not callback.from_user:
         await callback.answer()
         return
 
@@ -611,7 +622,7 @@ async def on_bibine_vote(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("bibine_place:"))
 async def on_bibine_place_vote(callback: CallbackQuery) -> None:
-    if not callback.message or not callback.from_user:
+    if not isinstance(callback.message, Message) or not callback.from_user:
         await callback.answer()
         return
 
@@ -699,7 +710,7 @@ async def on_bibine(message: Message) -> None:
         chat_name = "le groupe bibine"
         channel_link: str | None = None
         try:
-            chat = await message.bot.get_chat(settings.bibine_channel_id)
+            chat = await _bot(message).get_chat(settings.bibine_channel_id)
             chat_name = html.escape(chat.title or chat.full_name or "le groupe bibine")
             if chat.username:
                 channel_link = f"https://t.me/{chat.username}"
@@ -731,7 +742,7 @@ async def on_bibine_test(message: Message) -> None:
     if not message.from_user:
         return
 
-    if not _is_owner(message.from_user.id):
+    if not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML")
         return
 
@@ -747,7 +758,7 @@ async def on_bibine_test(message: Message) -> None:
 
     mentions = " ".join(sub.mention_html for sub in subscribers.values())
     try:
-        await _send_bibine_ping(message.bot, settings.bibine_channel_id, mentions)
+        await _send_bibine_ping(_bot(message), settings.bibine_channel_id, mentions)
         await message.reply("Test bibine envoyé dans le channel configuré. ✅", parse_mode="HTML")
     except Exception as exc:
         logger.exception("Failed to send bibine test ping: %s", exc)

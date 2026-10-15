@@ -7,6 +7,7 @@ import secrets
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from itsdangerous import URLSafeTimedSerializer
 
 from daddy_bot.core.config import get_settings
 from daddy_bot.web.deps import SESSION_COOKIE
@@ -18,6 +19,11 @@ router = APIRouter()
 
 _PKCE_COOKIE = "admin_pkce"
 _PKCE_COOKIE_MAX_AGE = 300  # 5 minutes
+
+
+def _cookie_secure(request: Request) -> bool:
+    """Behind a reverse proxy request.url.scheme is "http": trust the configured public URL instead."""
+    return str(request.app.state.settings.admin_web_public_url).startswith("https://")
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -38,7 +44,7 @@ async def login(request: Request) -> HTMLResponse:
 
     secret_key = request.app.state.secret_key
     # Store state+verifier in a short-lived signed cookie
-    signer = __import__("itsdangerous").URLSafeTimedSerializer(secret_key, salt="pkce")
+    signer = URLSafeTimedSerializer(secret_key, salt="pkce")
     pkce_value = signer.dumps({"state": state, "verifier": code_verifier})
 
     auth_url = await oidc.build_authorization_url(state=state, code_verifier=code_verifier)
@@ -49,7 +55,7 @@ async def login(request: Request) -> HTMLResponse:
         max_age=_PKCE_COOKIE_MAX_AGE,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_cookie_secure(request),
     )
     return response  # type: ignore[return-value]
 
@@ -62,7 +68,7 @@ async def auth_callback(request: Request, code: str = "", state: str = "") -> HT
         raise HTTPException(status_code=503, detail="OIDC not configured.")
 
     secret_key = request.app.state.secret_key
-    signer = __import__("itsdangerous").URLSafeTimedSerializer(secret_key, salt="pkce")
+    signer = URLSafeTimedSerializer(secret_key, salt="pkce")
 
     pkce_cookie = request.cookies.get(_PKCE_COOKIE)
     if not pkce_cookie:
@@ -82,7 +88,7 @@ async def auth_callback(request: Request, code: str = "", state: str = "") -> HT
         identity = await oidc.exchange_code(code=code, code_verifier=code_verifier)
     except Exception as exc:
         logger.warning("OIDC token exchange failed: %s", exc)
-        raise HTTPException(status_code=400, detail=f"Token exchange failed: {exc}") from exc
+        raise HTTPException(status_code=400, detail="Token exchange failed.") from exc
 
     settings = get_settings()
     if identity.user_id not in settings.owner_id_set():
@@ -100,7 +106,7 @@ async def auth_callback(request: Request, code: str = "", state: str = "") -> HT
         max_age=settings.admin_session_ttl_hours * 3600,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_cookie_secure(request),
     )
     return response  # type: ignore[return-value]
 

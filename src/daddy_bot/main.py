@@ -99,6 +99,17 @@ def _log_task_result(task: asyncio.Task) -> None:
         logger.exception("Background task %s crashed", task.get_name(), exc_info=exc)
 
 
+async def _supervise(name: str, run: Callable[[], Any], retry_delay: float = 60.0) -> None:
+    """Run a scheduler forever: a crash is logged and retried, a clean return (disabled) ends it."""
+    while True:
+        try:
+            await run()
+            return
+        except Exception:
+            logger.exception("%s crashed, restarting in %.0fs", name, retry_delay)
+            await asyncio.sleep(retry_delay)
+
+
 def _install_signal_handlers(loop: asyncio.AbstractEventLoop, stop_event: asyncio.Event) -> None:
     def _handler() -> None:
         logger.info("Shutdown signal received")
@@ -137,13 +148,11 @@ async def start_bot() -> None:
         max_events=settings.rate_limit_max_events,
         window_seconds=settings.rate_limit_window_seconds,
     )
-    dp.update.middleware(
-        RateLimitMiddleware(
-            limiter=limiter,
-            cooldown_message=settings.rate_limit_cooldown_message,
-            owner_ids=settings.owner_id_set(),
-        )
-    )
+    RateLimitMiddleware(
+        limiter=limiter,
+        cooldown_message=settings.rate_limit_cooldown_message,
+        owner_ids=settings.owner_id_set(),
+    ).attach(dp)
     dp.update.outer_middleware(_MessageRelayMiddleware())
 
     register_routers(dp)
@@ -165,9 +174,12 @@ async def start_bot() -> None:
         web_server = uvicorn.Server(web_config)
 
     logger.info("Daddy bot started.")
-    scheduler_task = asyncio.create_task(run_bibine_scheduler(bot), name="bibine_scheduler")
+    scheduler_task = asyncio.create_task(
+        _supervise("bibine_scheduler", lambda: run_bibine_scheduler(bot)), name="bibine_scheduler"
+    )
     princesse_scheduler_task = asyncio.create_task(
-        run_princesse_morning_scheduler(bot), name="princesse_scheduler"
+        _supervise("princesse_scheduler", lambda: run_princesse_morning_scheduler(bot)),
+        name="princesse_scheduler",
     )
     scheduler_task.add_done_callback(_log_task_result)
     princesse_scheduler_task.add_done_callback(_log_task_result)

@@ -12,6 +12,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from daddy_bot.core.db import get_db_path
 from daddy_bot.web.routes import auth, bibine, broadcast, chat, dashboard, db_browse, logs, princesse
 from daddy_bot.web.sessions import purge_expired_sessions
 
@@ -30,7 +31,7 @@ def _resolve_secret_key(settings: Settings) -> str:
     """Return secret key from config or generate+persist one in data/.secret_key."""
     if settings.admin_web_secret_key:
         return settings.admin_web_secret_key
-    key_file = Path("data") / ".secret_key"
+    key_file = get_db_path().parent / ".secret_key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     if key_file.exists():
         return key_file.read_text().strip()
@@ -45,7 +46,7 @@ def _resolve_secret_key(settings: Settings) -> str:
 
 def create_admin_app(*, bot: Bot | None, settings: Settings) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
+    async def lifespan(app: FastAPI):
         purged = await purge_expired_sessions()
         if purged:
             logger.info("Purged %d expired admin sessions.", purged)
@@ -66,7 +67,7 @@ def create_admin_app(*, bot: Bot | None, settings: Settings) -> FastAPI:
             client_secret=settings.telegram_oidc_client_secret,
             discovery_url=settings.telegram_oidc_discovery_url,
             redirect_uri=redirect_uri,
-            cache_path=Path("data") / "oidc_metadata.json",
+            cache_path=get_db_path().parent / "oidc_metadata.json",
         )
 
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))

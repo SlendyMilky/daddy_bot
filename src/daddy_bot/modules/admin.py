@@ -1,5 +1,5 @@
+import html
 import logging
-from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -7,13 +7,14 @@ from aiogram.filters import Command
 from aiogram.types import ChatMemberUpdated, FSInputFile, Message
 
 from daddy_bot.core.config import get_settings
+from daddy_bot.core.paths import ASSETS_DIR
 from daddy_bot.db.repositories import chats_repo
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="admin")
 
-_ASSETS_PATH = Path(__file__).parents[3] / "assets"
+_ASSETS_PATH = ASSETS_DIR
 
 _CHAT_TYPE_ICON = {
     "private": "💬",
@@ -22,6 +23,7 @@ _CHAT_TYPE_ICON = {
     "channel": "📢",
 }
 
+_seen_chats: dict[int, tuple[str, str, str | None]] = {}
 _ACTIVE_STATUSES = {"member", "administrator", "creator"}
 _TRACKED_GROUP_TYPES = {"group", "supergroup"}
 _PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -50,12 +52,15 @@ async def on_my_chat_member(update: ChatMemberUpdated) -> None:
 async def on_group_interaction(message: Message) -> None:
     chat = message.chat
     title = chat.title or chat.full_name or str(chat.id)
-    await chats_repo.upsert_chat(
-        chat_id=chat.id,
-        chat_type=chat.type,
-        title=title,
-        username=chat.username,
-    )
+    snapshot = (chat.type, title, chat.username)
+    if _seen_chats.get(chat.id) != snapshot:  # one SQLite write per change, not per message
+        await chats_repo.upsert_chat(
+            chat_id=chat.id,
+            chat_type=chat.type,
+            title=title,
+            username=chat.username,
+        )
+        _seen_chats[chat.id] = snapshot
     # Keep this tracker non-blocking so other group handlers can run.
     raise SkipHandler()
 
@@ -70,8 +75,7 @@ async def on_server(message: Message) -> None:
     if not message.from_user:
         return
 
-    settings = get_settings()
-    if message.from_user.id not in settings.owner_id_set():
+    if not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML")
         return
 
@@ -87,8 +91,8 @@ async def on_server(message: Message) -> None:
     lines: list[str] = [f"<b>🤖 Bot présent dans {len(entries)} chat(s) :</b>\n"]
     for entry in entries:
         icon = _CHAT_TYPE_ICON.get(entry.type, "💬")
-        title = entry.title or str(entry.id)
-        mention = f" @{entry.username}" if entry.username else ""
+        title = html.escape(entry.title or str(entry.id))
+        mention = f" @{html.escape(entry.username)}" if entry.username else ""
         lines.append(f"{icon} <b>{title}</b>{mention}\n   <code>{entry.id}</code>")
 
     await message.reply(
@@ -98,15 +102,11 @@ async def on_server(message: Message) -> None:
     )
 
 
-def _is_owner(user_id: int) -> bool:
-    return user_id in get_settings().owner_id_set()
-
-
 @router.message(Command("assets"))
 async def on_assets(message: Message) -> None:
     if not message.from_user:
         return
-    if not _is_owner(message.from_user.id):
+    if not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML")
         return
 

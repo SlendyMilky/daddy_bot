@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -15,23 +15,19 @@ from aiogram.filters.command import CommandObject
 from aiogram.types import FSInputFile, Message
 
 from daddy_bot.core.config import get_settings
+from daddy_bot.core.paths import ASSETS_DIR
 from daddy_bot.db.repositories import princesse_repo
 from daddy_bot.db.repositories.princesse_repo import PoolMember
 
 logger = logging.getLogger(__name__)
 router = Router(name="princesse_morning")
 
-_PRINCESSE_DIR = Path(__file__).parents[3] / "assets" / "princesse"
+_PRINCESSE_DIR = ASSETS_DIR / "princesse"
 _CHAT_ACTION_REFRESH_SECONDS = 4
 
 
 def _chat_ids() -> tuple[int, ...]:
     return get_settings().princesse_morning_chat_id_tuple()
-
-
-def _is_owner(user_id: int) -> bool:
-    owners = get_settings().owner_id_set()
-    return not owners or user_id in owners
 
 
 async def _load_targets() -> dict[int, list[PoolMember]]:
@@ -48,6 +44,11 @@ async def _save_targets(targets: dict[int, list[PoolMember]]) -> None:
             await princesse_repo.remove_member(chat_id, uid)
         for member in members:
             await princesse_repo.upsert_member(chat_id, member)
+
+
+def _bot(message: Message) -> Bot:
+    assert message.bot is not None
+    return message.bot
 
 
 def _require_princesse_chat(message: Message) -> bool:
@@ -98,7 +99,9 @@ async def _hold_record_voice_action(bot: Bot, chat_id: int, duration_seconds: fl
         remaining -= step
 
 
-async def run_princesse_morning_ritual(bot: Bot, chat_id: int, member: PoolMember, voice_path: Path) -> None:
+async def run_princesse_morning_ritual(
+    bot: Bot, chat_id: int, member: PoolMember, voice_path: Path, *, record: bool = True
+) -> None:
     duration = _audio_duration_seconds(voice_path)
     text = f"👑 Coucou {member.mention_html}"
     await bot.send_message(
@@ -114,14 +117,29 @@ async def run_princesse_morning_ritual(bot: Bot, chat_id: int, member: PoolMembe
         duration=int(round(duration)) if duration <= 300 else None,
         disable_notification=False,
     )
+    if not record:
+        return
     try:
         await princesse_repo.record_send(chat_id=chat_id, user_id=member.user_id, voice_file=voice_path.name)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not record princesse history: %s", exc)
 
 
+async def send_princesse_morning(bot: Bot, target_chat_id: int) -> None:
+    """Play one ritual (random voice, random pool member) into `target_chat_id` without logging it."""
+    voices = _voice_candidates()
+    if not voices:
+        raise RuntimeError(f"No voice files in {_PRINCESSE_DIR}.")
+    pool = [member for members in (await _load_targets()).values() for member in members]
+    if not pool:
+        raise RuntimeError("Princesse pool is empty.")
+    await run_princesse_morning_ritual(
+        bot, target_chat_id, random.choice(pool), random.choice(voices), record=False
+    )
+
+
 def _morning_window_for_date(
-    d: datetime.date,
+    d: date,
     tz: ZoneInfo,
     start_hour: int,
     end_hour: int,
@@ -307,7 +325,7 @@ async def run_princesse_morning_scheduler(bot: Bot) -> None:
 
 @router.message(Command("princesse_pool"))
 async def on_princesse_pool_list(message: Message) -> None:
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user or not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML", disable_notification=True)
         return
     if not _require_princesse_chat(message):
@@ -346,7 +364,7 @@ async def on_princesse_pool_list(message: Message) -> None:
 
 @router.message(Command("princesse_pool_clear"))
 async def on_princesse_pool_clear(message: Message, command: CommandObject) -> None:
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user or not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML", disable_notification=True)
         return
     if not _require_princesse_chat(message):
@@ -374,7 +392,7 @@ async def on_princesse_pool_clear(message: Message, command: CommandObject) -> N
 
 @router.message(Command("princesse_pool_remove_id"))
 async def on_princesse_pool_remove_id(message: Message, command: CommandObject) -> None:
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user or not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML", disable_notification=True)
         return
     if not _require_princesse_chat(message):
@@ -412,7 +430,7 @@ async def on_princesse_pool_remove_id(message: Message, command: CommandObject) 
 
 @router.message(Command("princesse_pool_remove"))
 async def on_princesse_pool_remove(message: Message) -> None:
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user or not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML", disable_notification=True)
         return
     if not _require_princesse_chat(message):
@@ -445,7 +463,7 @@ async def on_princesse_pool_remove(message: Message) -> None:
 
 @router.message(Command("princesse_morning_test"))
 async def on_princesse_morning_test(message: Message) -> None:
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user or not get_settings().is_owner(message.from_user.id):
         await message.reply("⛔ Accès non autorisé.", parse_mode="HTML", disable_notification=True)
         return
     if message.chat.type != ChatType.PRIVATE:
@@ -471,7 +489,7 @@ async def on_princesse_morning_test(message: Message) -> None:
     )
     voice_path = random.choice(voices)
     try:
-        await run_princesse_morning_ritual(message.bot, message.chat.id, member, voice_path)
+        await run_princesse_morning_ritual(_bot(message), message.chat.id, member, voice_path)
         await message.reply(
             "Test terminé (ping + vocal sur toi). ✅", parse_mode="HTML", disable_notification=True
         )

@@ -162,6 +162,7 @@ async def test_exchange_code_aud_mismatch():
         "authorization_endpoint": "https://example.com/auth",
         "token_endpoint": "https://example.com/token",
         "jwks_uri": "https://example.com/jwks",
+        "issuer": "https://id.telegram.org",
         "_fetched_at": time.monotonic(),
     }
     client._metadata_fetched_at = time.monotonic()

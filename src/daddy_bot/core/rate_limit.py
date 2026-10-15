@@ -4,7 +4,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 
-from aiogram import BaseMiddleware
+from aiogram import BaseMiddleware, Dispatcher
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 
@@ -40,6 +40,11 @@ class RateLimitMiddleware(BaseMiddleware):
         self.cooldown_message = cooldown_message
         self.owner_ids = owner_ids or set()
 
+    def attach(self, dp: Dispatcher) -> None:
+        """Register on message and callback_query: `dp.update` only ever sees `Update` objects."""
+        dp.message.middleware(self)
+        dp.callback_query.middleware(self)
+
     async def __call__(
         self,
         handler: Callable[[TelegramObject, dict], Awaitable],
@@ -47,12 +52,7 @@ class RateLimitMiddleware(BaseMiddleware):
         data: dict,
     ):
         user_id = None
-        if (
-            isinstance(event, Message)
-            and event.from_user
-            or isinstance(event, CallbackQuery)
-            and event.from_user
-        ):
+        if isinstance(event, Message | CallbackQuery) and event.from_user:
             user_id = event.from_user.id
 
         if user_id is None or user_id in self.owner_ids:

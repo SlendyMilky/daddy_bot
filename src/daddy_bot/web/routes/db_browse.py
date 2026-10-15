@@ -22,6 +22,7 @@ _ALLOWED_TABLES = {
     "admin_sessions",
     "broadcast_log",
     "schema_migrations",
+    "json_imports",
 }
 _PAGE_SIZE = 50
 
@@ -55,7 +56,7 @@ async def db_browse(
                 f"SELECT * FROM [{table}] LIMIT ? OFFSET ?",
                 (_PAGE_SIZE, offset),  # noqa: S608
             ) as cur:
-                rows = await cur.fetchall()
+                rows = [tuple(row) for row in await cur.fetchall()]
                 if cur.description:
                     columns = [d[0] for d in cur.description]
         except Exception as exc:
