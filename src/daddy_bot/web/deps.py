@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from daddy_bot.core.config import get_settings
+from daddy_bot.web.csrf import generate_csrf_token, validate_csrf_token
 from daddy_bot.web.sessions import get_session, unsign_session_id
 
 logger = logging.getLogger(__name__)
@@ -51,3 +52,20 @@ async def _get_owner_id(request: Request) -> int:
 
 
 RequireOwner = Annotated[int, Depends(_get_owner_id)]
+
+
+def get_sid(request: Request) -> str | None:
+    """Session id from the signed cookie, or None."""
+    raw = request.cookies.get(SESSION_COOKIE)
+    return unsign_session_id(request.app.state.secret_key, raw) if raw else None
+
+
+def csrf_for(request: Request) -> str:
+    """CSRF token to embed in forms rendered for this session."""
+    return generate_csrf_token(request.app.state.secret_key, get_sid(request) or "")
+
+
+def check_csrf(request: Request, token: str) -> None:
+    sid = get_sid(request)
+    if not sid or not validate_csrf_token(request.app.state.secret_key, sid, token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token.")

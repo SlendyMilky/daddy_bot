@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.types import FSInputFile, Message
 
+from daddy_bot.core.paths import ASSETS_DIR
+
 router = Router(name="f_respects")
 
-_F_AUDIO_FILE = Path(__file__).parents[3] / "assets" / "F" / "F.mp3"
+_F_AUDIO_FILE = ASSETS_DIR / "F" / "F.mp3"
 _WINDOW = timedelta(minutes=10)
 _COOLDOWN = timedelta(minutes=10)
 _MIN_F_MESSAGES = 3
@@ -38,7 +39,7 @@ def _trim_window(state: _ChatFState, now: datetime) -> None:
 
 @router.message(F.text.func(_is_plain_f))
 async def on_f_respects(message: Message) -> None:
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     state = _chat_states.setdefault(message.chat.id, _ChatFState())
 
     if state.last_f_message_id is not None and message.message_id == state.last_f_message_id + 1:

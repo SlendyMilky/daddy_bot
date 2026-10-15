@@ -19,6 +19,7 @@ from aiogram.types import (
 )
 
 from daddy_bot.core.config import get_settings
+from daddy_bot.core.paths import ASSETS_DIR
 from daddy_bot.utils.patterns import (
     ANTI_COMMUNISM_INSULT_RE,
     ANTI_DPRK_INSULT_RE,
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 router = Router(name="auto_triggers")
 
-_ERIKA_DIR = Path(__file__).parents[3] / "assets" / "erika"
+_ERIKA_DIR = ASSETS_DIR / "erika"
 
 
 @router.message(F.text.func(lambda value: bool(value and ERIKA_RE.search(value))))
@@ -56,10 +57,10 @@ async def on_erika(message: Message) -> None:
     )
 
 
-_SHALOM_DIR = Path(__file__).parents[3] / "assets" / "shalom"
+_SHALOM_DIR = ASSETS_DIR / "shalom"
 _PARIS_TZ = ZoneInfo("Europe/Paris")
-_JEW_DIR = Path(__file__).parents[3] / "assets" / "jew"
-_JEW_AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav"}
+_JEW_DIR = ASSETS_DIR / "jew"
+_AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav"}
 _PLANETE_RAP_MIN_DURATION_SECONDS = 5 * 60
 _PLANETE_RAP_CHANCE = 0.25
 _PLANETE_RAP_STICKER_IDS = [
@@ -136,7 +137,7 @@ async def on_jew_audio_trigger(message: Message) -> None:
     audio_candidates = [
         file_path
         for file_path in _JEW_DIR.iterdir()
-        if file_path.is_file() and file_path.suffix.lower() in _JEW_AUDIO_EXTENSIONS
+        if file_path.is_file() and file_path.suffix.lower() in _AUDIO_EXTENSIONS
     ]
     if not audio_candidates:
         logger.warning("No jew audio files found in %s", _JEW_DIR)
@@ -252,22 +253,26 @@ async def on_location(message: Message) -> None:
         logger.warning("Location API call failed: %s", exc)
         return
 
-    addr = address_resp.json()["Results"][0]
-    meteo = meteo_resp.json()
-    current = meteo["current_weather"]
-    temp_unit = meteo["hourly_units"]["temperature_2m"]
+    try:
+        addr = address_resp.json()["Results"][0]
+        meteo = meteo_resp.json()
+        current = meteo["current_weather"]
+        temp_unit = meteo["hourly_units"]["temperature_2m"]
 
-    text = (
-        f"<b>🗺️ - Résumé de la localisation</b>\n"
-        f"📍 Ville : <b>{addr['postalcode']} {addr['city']}</b>\n"
-        f"🏔️ Altitude : <b>{meteo['elevation']} m</b>\n"
-        f"🌴 Région : <b>{addr['region']}</b>\n"
-        f"🏝️ Sous-région : <b>{addr['subregion']}</b>\n"
-        f"🌍 Pays : <b>{addr['country']}</b>\n\n"
-        f"<b>🌤️ - Météo</b>\n"
-        f"🌡️ Température : {current['temperature']} {temp_unit}\n"
-        f"💨 V. Vent : {current['windspeed']} km/h"
-    )
+        text = (
+            f"<b>🗺️ - Résumé de la localisation</b>\n"
+            f"📍 Ville : <b>{addr['postalcode']} {addr['city']}</b>\n"
+            f"🏔️ Altitude : <b>{meteo['elevation']} m</b>\n"
+            f"🌴 Région : <b>{addr['region']}</b>\n"
+            f"🏝️ Sous-région : <b>{addr['subregion']}</b>\n"
+            f"🌍 Pays : <b>{addr['country']}</b>\n\n"
+            f"<b>🌤️ - Météo</b>\n"
+            f"🌡️ Température : {current['temperature']} {temp_unit}\n"
+            f"💨 V. Vent : {current['windspeed']} km/h"
+        )
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.warning("Unexpected location API payload: %s", exc)
+        return
 
     await message.reply(text, parse_mode="HTML")
 
@@ -281,7 +286,7 @@ async def on_quoi(message: Message) -> None:
         await message.reply("feur.", disable_notification=True, parse_mode="HTML")
 
 
-_PEUR_DIR = Path(__file__).parents[3] / "assets" / "peur"
+_PEUR_DIR = ASSETS_DIR / "peur"
 
 
 @router.message(F.text.func(lambda value: bool(value and PEUR_RE.search(value))))
@@ -294,7 +299,7 @@ async def on_peur(message: Message) -> None:
     )
 
 
-_WOMEN_DIR = Path(__file__).parents[3] / "assets" / "women"
+_WOMEN_DIR = ASSETS_DIR / "women"
 
 
 @router.message(F.text.func(lambda value: bool(value and WOMEN_RE.search(value))))
@@ -325,7 +330,7 @@ async def on_women(message: Message) -> None:
         )
 
 
-_BRICOLEUR_DIR = Path(__file__).parents[3] / "assets" / "bricoleur"
+_BRICOLEUR_DIR = ASSETS_DIR / "bricoleur"
 
 
 @router.message(F.text.func(lambda value: bool(value and BRICOLEUR_RE.search(value))))
@@ -345,60 +350,30 @@ async def on_bricoleur(message: Message) -> None:
         )
 
 
-_COMMUNISTE_DIR = Path(__file__).parents[3] / "assets" / "communiste"
-_COMMUNISTE_AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav"}
+_COMMUNISTE_DIR = ASSETS_DIR / "communiste"
+_DPRK_DIR = ASSETS_DIR / "DPRK"
+
+
+async def _bonne_musique(message: Message, directory: Path) -> None:
+    """Quip, then a random track from `directory` (skipped with a warning if there is none)."""
+    await message.reply("Au moins eux, ils font de la bonne musique.", disable_notification=True)
+    tracks = [p for p in directory.glob("*") if p.is_file() and p.suffix.lower() in _AUDIO_EXTENSIONS]
+    if not tracks:
+        logger.warning("No audio files found in %s", directory)
+        return
+    await message.reply_audio(audio=FSInputFile(random.choice(tracks)), disable_notification=True)
 
 
 @router.message(F.text.func(lambda value: bool(value and COMMUNISM_RE.search(value))))
 async def on_anti_communism(message: Message) -> None:
-    text = message.text or ""
-    if not ANTI_COMMUNISM_INSULT_RE.search(text):
-        return
-
-    audio_candidates = [
-        file_path
-        for file_path in _COMMUNISTE_DIR.iterdir()
-        if file_path.is_file() and file_path.suffix.lower() in _COMMUNISTE_AUDIO_EXTENSIONS
-    ]
-    if not audio_candidates:
-        logger.warning("No communist audio files found in %s", _COMMUNISTE_DIR)
-        await message.reply("Au moins eux, ils font de la bonne musique.", disable_notification=True)
-        return
-
-    selected_audio = random.choice(audio_candidates)
-    await message.reply("Au moins eux, ils font de la bonne musique.", disable_notification=True)
-    await message.reply_audio(
-        audio=FSInputFile(selected_audio),
-        disable_notification=True,
-    )
-
-
-_DPRK_DIR = Path(__file__).parents[3] / "assets" / "DPRK"
-_DPRK_AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav"}
+    if ANTI_COMMUNISM_INSULT_RE.search(message.text or ""):
+        await _bonne_musique(message, _COMMUNISTE_DIR)
 
 
 @router.message(F.text.func(lambda value: bool(value and DPRK_RE.search(value))))
 async def on_anti_dprk(message: Message) -> None:
-    text = message.text or ""
-    if not ANTI_DPRK_INSULT_RE.search(text):
-        return
-
-    audio_candidates = [
-        file_path
-        for file_path in _DPRK_DIR.iterdir()
-        if file_path.is_file() and file_path.suffix.lower() in _DPRK_AUDIO_EXTENSIONS
-    ]
-    if not audio_candidates:
-        logger.warning("No DPRK audio files found in %s", _DPRK_DIR)
-        await message.reply("Au moins eux, ils font de la bonne musique.", disable_notification=True)
-        return
-
-    selected_audio = random.choice(audio_candidates)
-    await message.reply("Au moins eux, ils font de la bonne musique.", disable_notification=True)
-    await message.reply_audio(
-        audio=FSInputFile(selected_audio),
-        disable_notification=True,
-    )
+    if ANTI_DPRK_INSULT_RE.search(message.text or ""):
+        await _bonne_musique(message, _DPRK_DIR)
 
 
 _HEURE_STICKER_ID = "CAACAgQAAxkBAAIBtmSkc2K1hZnzDn5-6H3KASo3L9UcAAI2DgACJ3LhU_Eaikb-lJIJLwQ"
@@ -406,7 +381,7 @@ _HEURE_KEYBOARD = InlineKeyboardMarkup(
     inline_keyboard=[[InlineKeyboardButton(text="Connaître l'heure.", callback_data="timenowplease")]]
 )
 
-_MAISCSUPERSA_AUDIO_FILE = Path(__file__).parents[3] / "assets" / "maiscsupersa" / "maiscsupersa.ogg"
+_MAISCSUPERSA_AUDIO_FILE = ASSETS_DIR / "maiscsupersa" / "maiscsupersa.ogg"
 _MAISCSUPERSA_BASE_CHANCE = 0.0001  # 0.01% per text message
 _MAISCSUPERSA_STREAK_WINDOW = timedelta(seconds=45)
 _MAISCSUPERSA_MAX_CHANCE = 0.0005  # cap at 0.05%
@@ -417,7 +392,7 @@ _maiscsupersa_last_sent_at: datetime | None = None
 _maiscsupersa_pending = False
 _maiscsupersa_lock = asyncio.Lock()
 _maiscsupersa_user_streaks: dict[int, tuple[int, datetime]] = {}
-_HUH_AUDIO_FILE = Path(__file__).parents[3] / "assets" / "huh" / "huh.ogg"
+_HUH_AUDIO_FILE = ASSETS_DIR / "huh" / "huh.ogg"
 _HUH_RECORDING_SECONDS = 1
 _HUH_TRIGGER_STICKER_ID = "CAACAgQAAx0CRL_kIwABAogHabaWjN8KTJMYkAMhOa4fUBbjSS0AAlgSAAKCyiBTEYkPL_XLGb06BA"
 
@@ -466,7 +441,7 @@ async def _release_maiscsupersa_slot(*, sent: bool) -> None:
 async def _simulate_recording(message: Message) -> None:
     remaining = _MAISCSUPERSA_RECORDING_SECONDS
     while remaining > 0:
-        await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.RECORD_VOICE)
+        await message.chat.do(ChatAction.RECORD_VOICE)
         step = min(_MAISCSUPERSA_CHAT_ACTION_REFRESH, remaining)
         await asyncio.sleep(step)
         remaining -= step
@@ -494,7 +469,7 @@ def _is_huh_trigger_sticker(message: Message) -> bool:
 
 
 async def _send_huh_voice(message: Message) -> None:
-    await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.RECORD_VOICE)
+    await message.chat.do(ChatAction.RECORD_VOICE)
     await asyncio.sleep(_HUH_RECORDING_SECONDS)
 
     voice = FSInputFile(_HUH_AUDIO_FILE)

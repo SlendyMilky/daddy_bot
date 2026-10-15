@@ -6,9 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 from daddy_bot.db.repositories import bibine_repo, broadcast_repo, chats_repo, princesse_repo
-from daddy_bot.web.csrf import generate_csrf_token
-from daddy_bot.web.deps import SESSION_COOKIE, RequireOwner
-from daddy_bot.web.sessions import unsign_session_id
+from daddy_bot.web.deps import RequireOwner, csrf_for
 
 router = APIRouter()
 
@@ -26,8 +24,7 @@ async def dashboard(request: Request, user_id: RequireOwner) -> HTMLResponse:
     broadcast_success = sum(1 for b in recent_broadcasts if b["success"])
     broadcast_fail = len(recent_broadcasts) - broadcast_success
 
-    sid = _get_sid(request)
-    csrf = generate_csrf_token(request.app.state.secret_key, sid) if sid else ""
+    csrf = csrf_for(request)
 
     return request.app.state.templates.TemplateResponse(
         request,
@@ -47,10 +44,3 @@ async def dashboard(request: Request, user_id: RequireOwner) -> HTMLResponse:
             "csrf_token": csrf,
         },
     )
-
-
-def _get_sid(request: Request) -> str | None:
-    raw = request.cookies.get(SESSION_COOKIE)
-    if not raw:
-        return None
-    return unsign_session_id(request.app.state.secret_key, raw)

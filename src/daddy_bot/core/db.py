@@ -14,10 +14,12 @@ from pathlib import Path
 
 import aiosqlite
 
+from daddy_bot.core.paths import DATA_DIR
+
 logger = logging.getLogger(__name__)
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "db" / "migrations"
-_DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "daddy_bot.db"
+_DEFAULT_DB_PATH = DATA_DIR / "daddy_bot.db"
 
 _VERSION_RE = re.compile(r"^(\d+)_")
 
