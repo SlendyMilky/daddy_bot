@@ -12,6 +12,7 @@ dependencies = [
     "trafilatura>=2.0.0",
     "mutagen>=1.47.0",
     "aiosqlite>=0.20.0",
+    "aiomysql>=0.3.2",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "jinja2>=3.1.0",
@@ -44,7 +45,7 @@ where = ["src"]
 include = ["daddy_bot*"]
 
 [tool.setuptools.package-data]
-daddy_bot = ["db/migrations/*.sql", "web/templates/**/*.html", "web/static/*.css"]
+daddy_bot = ["db/migrations/**/*.sql", "web/templates/**/*.html", "web/static/*.css"]
 
 [tool.ruff]
 line-length = 110

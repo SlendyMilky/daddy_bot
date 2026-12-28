@@ -1,4 +1,4 @@
-"""SQLite-backed repository for the chats registry (replaces chats.json)."""
+"""Repository for the chats registry (replaces chats.json)."""
 
 from __future__ import annotations
 

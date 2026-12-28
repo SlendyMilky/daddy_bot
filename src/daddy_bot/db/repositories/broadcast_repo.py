@@ -1,4 +1,4 @@
-"""SQLite-backed repository for the broadcast audit log."""
+"""Repository for the broadcast audit log."""
 
 from __future__ import annotations
 
@@ -28,7 +28,8 @@ async def record(
     )
     # Cap log at 500 rows to avoid unbounded growth
     await conn.execute(
-        "DELETE FROM broadcast_log WHERE id NOT IN (SELECT id FROM broadcast_log ORDER BY id DESC LIMIT 500)"
+        "DELETE FROM broadcast_log WHERE id NOT IN "
+        "(SELECT id FROM (SELECT id FROM broadcast_log ORDER BY id DESC LIMIT 500) AS recent)"
     )
     await conn.commit()
 

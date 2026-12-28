@@ -7,6 +7,8 @@ services:
     environment:
       TZ: Europe/Zurich
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      # Empty: SQLite in ./data. Otherwise mysql://user:password@host:3306/database
+      DATABASE_URL: ${DATABASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_START_MODEL: ${OPENAI_START_MODEL:-gpt-4.1-mini}
       RAPIDAPI_KEY: ${RAPIDAPI_KEY:-}

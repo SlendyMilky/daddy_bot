@@ -1,4 +1,4 @@
-"""SQLite-backed repository for princesse morning pool, state and send history."""
+"""Repository for princesse morning pool, state and send history."""
 
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ async def list_pools_for_chats(chat_ids: tuple[int, ...]) -> dict[int, list[Pool
 
 async def get_state(key: str) -> str | None:
     conn = await get_connection()
-    async with conn.execute("SELECT value FROM princesse_state WHERE key=?", (key,)) as cur:
+    async with conn.execute("SELECT value FROM princesse_state WHERE `key`=?", (key,)) as cur:
         row = await cur.fetchone()
     return row[0] if row else None
 
@@ -107,7 +107,7 @@ async def get_state(key: str) -> str | None:
 async def set_state(key: str, value: str) -> None:
     conn = await get_connection()
     await conn.execute(
-        "INSERT OR REPLACE INTO princesse_state(key, value) VALUES (?, ?)",
+        "REPLACE INTO princesse_state(`key`, value) VALUES (?, ?)",
         (key, value),
     )
     await conn.commit()
@@ -115,13 +115,13 @@ async def set_state(key: str, value: str) -> None:
 
 async def delete_state(key: str) -> None:
     conn = await get_connection()
-    await conn.execute("DELETE FROM princesse_state WHERE key=?", (key,))
+    await conn.execute("DELETE FROM princesse_state WHERE `key`=?", (key,))
     await conn.commit()
 
 
 async def all_state() -> dict[str, str]:
     conn = await get_connection()
-    async with conn.execute("SELECT key, value FROM princesse_state") as cur:
+    async with conn.execute("SELECT `key`, value FROM princesse_state") as cur:
         rows = await cur.fetchall()
     return {r[0]: r[1] for r in rows}
 
@@ -138,7 +138,7 @@ async def record_send(chat_id: int, user_id: int, voice_file: str) -> None:
     # Cap history at 200 rows to avoid unbounded growth
     await conn.execute(
         "DELETE FROM princesse_history WHERE id NOT IN "
-        "(SELECT id FROM princesse_history ORDER BY id DESC LIMIT 200)"
+        "(SELECT id FROM (SELECT id FROM princesse_history ORDER BY id DESC LIMIT 200) AS recent)"
     )
     await conn.commit()
 

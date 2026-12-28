@@ -107,7 +107,7 @@ async def _import_bibine_subscribers(conn, payload) -> int:
         except (KeyError, TypeError, ValueError):
             continue
         await conn.execute(
-            "INSERT OR REPLACE INTO bibine_subscribers(user_id, first_name, username) VALUES (?, ?, ?)",
+            "REPLACE INTO bibine_subscribers(user_id, first_name, username) VALUES (?, ?, ?)",
             (
                 uid,
                 str(item.get("first_name") or "Copain"),
@@ -126,7 +126,7 @@ async def _import_kv(conn, payload, table: str) -> int:
         if v is None:
             continue
         await conn.execute(
-            f"INSERT OR REPLACE INTO {table}(key, value) VALUES (?, ?)",
+            f"REPLACE INTO {table}(`key`, value) VALUES (?, ?)",
             (str(k), str(v)),
         )
         count += 1
@@ -148,7 +148,7 @@ async def _import_bibine_polls(conn, payload) -> int:
             continue
         poll_type = str(value.get("type") or ("place" if "proposals" in value else "ping"))
         await conn.execute(
-            "INSERT OR REPLACE INTO bibine_polls(chat_id, message_id, type, payload) VALUES (?, ?, ?, ?)",
+            "REPLACE INTO bibine_polls(chat_id, message_id, type, payload) VALUES (?, ?, ?, ?)",
             (chat_id, message_id, poll_type, json.dumps(value, ensure_ascii=False)),
         )
         count += 1
@@ -180,7 +180,7 @@ async def _import_bibine_places(conn, payload) -> int:
         except (TypeError, ValueError):
             poll_message_id_int = None
         await conn.execute(
-            "INSERT OR REPLACE INTO bibine_place_state(chat_id, week_iso, poll_message_id, proposals) "
+            "REPLACE INTO bibine_place_state(chat_id, week_iso, poll_message_id, proposals) "
             "VALUES (?, ?, ?, ?)",
             (chat_id, week_iso, poll_message_id_int, json.dumps(proposals, ensure_ascii=False)),
         )
@@ -207,8 +207,7 @@ async def _import_princesse_targets(conn, payload) -> int:
             except (KeyError, TypeError, ValueError):
                 continue
             await conn.execute(
-                "INSERT OR REPLACE INTO princesse_pool(chat_id, user_id, first_name, username) "
-                "VALUES (?, ?, ?, ?)",
+                "REPLACE INTO princesse_pool(chat_id, user_id, first_name, username) VALUES (?, ?, ?, ?)",
                 (
                     chat_id,
                     uid,
@@ -232,7 +231,7 @@ async def _import_chats(conn, payload) -> int:
         except (KeyError, TypeError, ValueError):
             continue
         await conn.execute(
-            "INSERT OR REPLACE INTO chats(id, type, title, username, last_seen_at) VALUES (?, ?, ?, ?, ?)",
+            "REPLACE INTO chats(id, type, title, username, last_seen_at) VALUES (?, ?, ?, ?, ?)",
             (
                 chat_id,
                 str(value.get("type") or "group"),
@@ -263,7 +262,7 @@ async def _already_imported(conn, filename: str) -> bool:
 
 async def _record_import(conn, filename: str, sha: str, rows: int) -> None:
     await conn.execute(
-        "INSERT OR REPLACE INTO json_imports(filename, imported_at, sha256, row_count) VALUES (?, ?, ?, ?)",
+        "REPLACE INTO json_imports(filename, imported_at, sha256, row_count) VALUES (?, ?, ?, ?)",
         (filename, datetime.now(tz=UTC).isoformat(), sha, rows),
     )
 
@@ -302,15 +301,14 @@ async def migrate_all(root: Path, *, force: bool = False, dry_run: bool = False)
         sha = _sha256(src)
 
         if dry_run:
-            # Count without touching the DB by importing inside a savepoint we always roll back.
-            await conn.execute("SAVEPOINT json_dry_run")
+            # Count without touching the DB by importing inside a transaction we always roll back.
+            await conn.execute("BEGIN")
             try:
                 rows = await importer(conn, payload)
                 summary[filename] = rows
                 logger.info("JSON migration DRY-RUN: %s -> %d rows", filename, rows)
             finally:
-                await conn.execute("ROLLBACK TO SAVEPOINT json_dry_run")
-                await conn.execute("RELEASE SAVEPOINT json_dry_run")
+                await conn.rollback()
             continue
 
         try:

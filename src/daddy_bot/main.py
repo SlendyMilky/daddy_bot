@@ -125,6 +125,9 @@ async def start_bot() -> None:
         if summary:
             logger.info("JSON migration summary: %s", summary)
     except Exception:
+        if settings.database_url:
+            # Without its database the bot would run but fail on every command: exit and let Docker retry.
+            raise
         logger.exception("Auto migration failed at boot; continuing with empty tables.")
 
     bot = Bot(
