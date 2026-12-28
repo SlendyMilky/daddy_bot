@@ -48,9 +48,9 @@ def test_each_migration_exists_for_both_engines():
 
 
 async def test_chats_sessions_and_logs(temp_db):
-    assert await chats_repo.upsert_chat(-1001805681499, "supergroup", "Été 🍺", None)
+    assert await chats_repo.upsert_chat(-1001234567890, "supergroup", "Été 🍺", None)
     before = (await chats_repo.list_chats())[0].last_seen_at
-    assert await chats_repo.upsert_chat(-1001805681499, "supergroup", "Hiver", "h", touch_last_seen=False)
+    assert await chats_repo.upsert_chat(-1001234567890, "supergroup", "Hiver", "h", touch_last_seen=False)
     chat = (await chats_repo.list_chats())[0]
     assert (chat.title, chat.last_seen_at) == ("Hiver", before)
     assert await chats_repo.count_chats() == 1
@@ -82,6 +82,22 @@ async def test_concurrent_queries(temp_db):
     assert await bibine_repo.all_state() == {f"k{i}": str(i) for i in range(50)}
 
 
+async def test_crashed_scheduler_is_restarted(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "0:test")
+    from daddy_bot import main
+
+    monkeypatch.setattr(main, "_SCHEDULER_RETRY_SECONDS", 0)
+    calls = []
+
+    async def scheduler(bot):
+        calls.append(bot)
+        if len(calls) < 3:
+            raise ConnectionError("database down")
+
+    await main._keep_running(scheduler, "bot")
+    assert calls == ["bot"] * 3
+
+
 @needs_mariadb
 async def test_reconnects_after_lost_connection(temp_db):
     conn = await db.get_connection()
@@ -109,7 +125,7 @@ def source(tmp_path: Path):
     conn.executescript((db._MIGRATIONS_DIR / "0001_init.sql").read_text())
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.execute("PRAGMA wal_autocheckpoint=0")
-    conn.execute("INSERT INTO chats VALUES (-1001805681499, 'supergroup', 'Été 🍺', NULL, NULL)")
+    conn.execute("INSERT INTO chats VALUES (-1001234567890, 'supergroup', 'Été 🍺', NULL, NULL)")
     conn.execute("INSERT INTO json_imports VALUES ('chats.json', '2026-01-01', 'abc', 1)")
     conn.execute("INSERT INTO bibine_subscribers VALUES (8000000000, 'Zoé', 'zoe', '2026-01-01 10:00:00')")
     conn.executemany("INSERT INTO bibine_state VALUES (?, ?)", [("k", "1"), ("K", "2")])
