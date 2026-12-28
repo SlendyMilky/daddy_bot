@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
-from daddy_bot.core.db import get_connection
+from daddy_bot.core.db import get_connection, list_tables
 from daddy_bot.web.deps import RequireOwner
 
 router = APIRouter()
@@ -35,9 +35,7 @@ async def db_browse(
 ) -> HTMLResponse:
     conn = await get_connection()
 
-    # List all tables from sqlite_master as allowed
-    async with conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name") as cur:
-        all_tables = [r[0] for r in await cur.fetchall()]
+    all_tables = await list_tables()
 
     rows: list[tuple] = []
     columns: list[str] = []
@@ -46,13 +44,13 @@ async def db_browse(
 
     if table and table in _ALLOWED_TABLES and table in all_tables:
         try:
-            async with conn.execute(f"SELECT COUNT(*) FROM [{table}]") as cur:  # noqa: S608
+            async with conn.execute(f"SELECT COUNT(*) FROM `{table}`") as cur:  # noqa: S608
                 row = await cur.fetchone()
                 total = int(row[0]) if row else 0
 
             offset = (page - 1) * _PAGE_SIZE
             async with conn.execute(
-                f"SELECT * FROM [{table}] LIMIT ? OFFSET ?",
+                f"SELECT * FROM `{table}` LIMIT ? OFFSET ?",
                 (_PAGE_SIZE, offset),  # noqa: S608
             ) as cur:
                 rows = await cur.fetchall()

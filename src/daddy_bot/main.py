@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 import signal
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,8 @@ from daddy_bot.web.app import create_admin_app
 from daddy_bot.web.message_hub import hub
 
 logger = logging.getLogger(__name__)
+
+_SCHEDULER_RETRY_SECONDS = 60
 
 
 class _MessageRelayMiddleware:
@@ -99,6 +101,17 @@ def _log_task_result(task: asyncio.Task) -> None:
         logger.exception("Background task %s crashed", task.get_name(), exc_info=exc)
 
 
+async def _keep_running(scheduler: Callable[[Bot], Awaitable[None]], bot: Bot) -> None:
+    """Restart a scheduler that crashes, for instance when it wakes up while MariaDB is restarting."""
+    while True:
+        try:
+            await scheduler(bot)
+            return
+        except Exception:
+            logger.exception("Scheduler crashed, restarting in %ss", _SCHEDULER_RETRY_SECONDS)
+            await asyncio.sleep(_SCHEDULER_RETRY_SECONDS)
+
+
 def _install_signal_handlers(loop: asyncio.AbstractEventLoop, stop_event: asyncio.Event) -> None:
     def _handler() -> None:
         logger.info("Shutdown signal received")
@@ -125,6 +138,9 @@ async def start_bot() -> None:
         if summary:
             logger.info("JSON migration summary: %s", summary)
     except Exception:
+        if settings.database_url:
+            # Without its database the bot would run but fail on every command: exit and let Docker retry.
+            raise
         logger.exception("Auto migration failed at boot; continuing with empty tables.")
 
     bot = Bot(
@@ -165,9 +181,9 @@ async def start_bot() -> None:
         web_server = uvicorn.Server(web_config)
 
     logger.info("Daddy bot started.")
-    scheduler_task = asyncio.create_task(run_bibine_scheduler(bot), name="bibine_scheduler")
+    scheduler_task = asyncio.create_task(_keep_running(run_bibine_scheduler, bot), name="bibine_scheduler")
     princesse_scheduler_task = asyncio.create_task(
-        run_princesse_morning_scheduler(bot), name="princesse_scheduler"
+        _keep_running(run_princesse_morning_scheduler, bot), name="princesse_scheduler"
     )
     scheduler_task.add_done_callback(_log_task_result)
     princesse_scheduler_task.add_done_callback(_log_task_result)

@@ -4,9 +4,18 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+class DatabaseSettings(BaseSettings):
+    """Separate from `Settings` so that the migration scripts do not need the bot token."""
 
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
+
+    # mysql://user:password@host:3306/database. Empty: SQLite file in data/.
+    database_url: str | None = Field(default=None, alias="DATABASE_URL", repr=False)
+
+
+class Settings(DatabaseSettings):
     telegram_bot_token: str = Field(alias="TELEGRAM_BOT_TOKEN")
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     openai_start_model: str = Field(default="gpt-4.1-mini", alias="OPENAI_START_MODEL")

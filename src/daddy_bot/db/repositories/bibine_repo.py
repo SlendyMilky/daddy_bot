@@ -1,4 +1,4 @@
-"""SQLite-backed repository for bibine subscribers, scheduler state, polls and place votes."""
+"""Repository for bibine subscribers, scheduler state, polls and place votes."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class BibineSubscriber:
 async def add_subscriber(subscriber: BibineSubscriber) -> None:
     conn = await get_connection()
     await conn.execute(
-        "INSERT OR REPLACE INTO bibine_subscribers(user_id, first_name, username) VALUES (?, ?, ?)",
+        "REPLACE INTO bibine_subscribers(user_id, first_name, username) VALUES (?, ?, ?)",
         (subscriber.user_id, subscriber.first_name, subscriber.username),
     )
     await conn.commit()
@@ -61,7 +61,7 @@ async def list_subscribers() -> list[BibineSubscriber]:
 
 async def get_state(key: str) -> str | None:
     conn = await get_connection()
-    async with conn.execute("SELECT value FROM bibine_state WHERE key=?", (key,)) as cur:
+    async with conn.execute("SELECT value FROM bibine_state WHERE `key`=?", (key,)) as cur:
         row = await cur.fetchone()
     return row[0] if row else None
 
@@ -69,7 +69,7 @@ async def get_state(key: str) -> str | None:
 async def set_state(key: str, value: str) -> None:
     conn = await get_connection()
     await conn.execute(
-        "INSERT OR REPLACE INTO bibine_state(key, value) VALUES (?, ?)",
+        "REPLACE INTO bibine_state(`key`, value) VALUES (?, ?)",
         (key, value),
     )
     await conn.commit()
@@ -77,13 +77,13 @@ async def set_state(key: str, value: str) -> None:
 
 async def delete_state(key: str) -> None:
     conn = await get_connection()
-    await conn.execute("DELETE FROM bibine_state WHERE key=?", (key,))
+    await conn.execute("DELETE FROM bibine_state WHERE `key`=?", (key,))
     await conn.commit()
 
 
 async def all_state() -> dict[str, str]:
     conn = await get_connection()
-    async with conn.execute("SELECT key, value FROM bibine_state") as cur:
+    async with conn.execute("SELECT `key`, value FROM bibine_state") as cur:
         rows = await cur.fetchall()
     return {r[0]: r[1] for r in rows}
 
@@ -120,14 +120,17 @@ async def save_poll(chat_id: int, message_id: int, poll_type: str, payload: dict
         """,
         (chat_id, message_id, poll_type, serialized),
     )
+    # MariaDB only accepts LIMIT in an IN subquery through a derived table, here and below.
     # Keep only the 3 most recent polls per (chat_id, type) to avoid unbounded growth
     await conn.execute(
         """
         DELETE FROM bibine_polls
         WHERE chat_id=? AND type=? AND message_id NOT IN (
-            SELECT message_id FROM bibine_polls
-            WHERE chat_id=? AND type=?
-            ORDER BY created_at DESC, message_id DESC LIMIT 3
+            SELECT message_id FROM (
+                SELECT message_id FROM bibine_polls
+                WHERE chat_id=? AND type=?
+                ORDER BY created_at DESC, message_id DESC LIMIT 3
+            ) AS recent
         )
         """,
         (chat_id, poll_type, chat_id, poll_type),
@@ -203,9 +206,11 @@ async def save_place_state(chat_id: int, week_iso: str, poll_message_id: int | N
         """
         DELETE FROM bibine_place_state
         WHERE chat_id=? AND week_iso NOT IN (
-            SELECT week_iso FROM bibine_place_state
-            WHERE chat_id=?
-            ORDER BY week_iso DESC LIMIT 4
+            SELECT week_iso FROM (
+                SELECT week_iso FROM bibine_place_state
+                WHERE chat_id=?
+                ORDER BY week_iso DESC LIMIT 4
+            ) AS recent
         )
         """,
         (chat_id, chat_id),
