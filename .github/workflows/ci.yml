@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Publishes ghcr.io/slendymilky/daddy_bot:1.2.3 for tag v1.2.3.
+    tags: ["v*.*.*"]
   pull_request:
     branches: [main]
 
@@ -15,6 +17,16 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -37,13 +49,18 @@ jobs:
         run: uv run mypy src
         continue-on-error: true
 
-      - name: Pytest
+      - name: Pytest (SQLite)
         run: uv run pytest -q
+
+      - name: Pytest (MariaDB)
+        run: uv run pytest -q
+        env:
+          TEST_DATABASE_URL: mysql://root:test@127.0.0.1:3306/test
 
   docker:
     runs-on: ubuntu-latest
     needs: lint-and-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     permissions:
       contents: read
       packages: write
@@ -66,11 +83,15 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # latest and sha-* follow main only: a version tag never moves latest.
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
-            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -79,3 +100,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Published image
+        env:
+          IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "\`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
